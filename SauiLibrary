@@ -1,0 +1,1293 @@
+--[[
+Saui Library
+Client-side local utility GUI for Roblox Studio / play testing.
+
+USE:
+- Put this in a LocalScript
+- Recommended location: StarterPlayer > StarterPlayerScripts
+- Press RightShift to open/close
+
+FEATURES:
+- Draggable dark UI
+- Commands + quick actions
+- Settings tab with theme colors
+- Reset-safe behavior
+- Local-player movement and utility tools only
+]]
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	return
+end
+
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local GUI_NAME = "SauiLibraryGui"
+local VirtualUser = game:GetService("VirtualUser")
+
+if PlayerGui:FindFirstChild(GUI_NAME) then
+	PlayerGui:FindFirstChild(GUI_NAME):Destroy()
+end
+
+local state = {
+	fling = false,
+	esp = false,
+	fullbright = false,
+	flying = false,
+	noclip = false,
+	infiniteJump = false,
+	speedValue = 16,
+	jumpValue = 50,
+	flySpeed = 60,
+	currentTheme = "Orange",
+	guiVisible = true,
+}
+
+local themes = {
+	Orange = {
+		accent = Color3.fromRGB(255, 150, 70),
+		accentDark = Color3.fromRGB(210, 110, 45),
+		text = Color3.fromRGB(242, 242, 242),
+		subText = Color3.fromRGB(160, 160, 170),
+		main = Color3.fromRGB(11, 11, 14),
+		panel = Color3.fromRGB(15, 15, 19),
+		stroke = Color3.fromRGB(34, 34, 40),
+		button = Color3.fromRGB(23, 23, 28),
+	},
+	Blue = {
+		accent = Color3.fromRGB(85, 170, 255),
+		accentDark = Color3.fromRGB(60, 130, 215),
+		text = Color3.fromRGB(242, 242, 242),
+		subText = Color3.fromRGB(160, 160, 170),
+		main = Color3.fromRGB(11, 11, 14),
+		panel = Color3.fromRGB(15, 15, 19),
+		stroke = Color3.fromRGB(34, 34, 40),
+		button = Color3.fromRGB(23, 23, 28),
+	},
+	Purple = {
+		accent = Color3.fromRGB(180, 120, 255),
+		accentDark = Color3.fromRGB(130, 80, 210),
+		text = Color3.fromRGB(242, 242, 242),
+		subText = Color3.fromRGB(160, 160, 170),
+		main = Color3.fromRGB(11, 11, 14),
+		panel = Color3.fromRGB(15, 15, 19),
+		stroke = Color3.fromRGB(34, 34, 40),
+		button = Color3.fromRGB(23, 23, 28),
+	},
+	Green = {
+		accent = Color3.fromRGB(100, 220, 140),
+		accentDark = Color3.fromRGB(65, 180, 105),
+		text = Color3.fromRGB(242, 242, 242),
+		subText = Color3.fromRGB(160, 160, 170),
+		main = Color3.fromRGB(11, 11, 14),
+		panel = Color3.fromRGB(15, 15, 19),
+		stroke = Color3.fromRGB(34, 34, 40),
+		button = Color3.fromRGB(23, 23, 28),
+	},
+}
+
+local character
+local humanoid
+local rootPart
+local espFolder = Instance.new("Folder")
+
+local bodyVelocity
+local bodyGyro
+local flyConnection
+
+local moveKeys = {
+	W = false,
+	A = false,
+	S = false,
+	D = false,
+	Q = false,
+	E = false,
+}
+
+local themeObjects = {
+	mainFrames = {},
+	panelFrames = {},
+	strokes = {},
+	buttons = {},
+	accentButtons = {},
+	primaryText = {},
+	secondaryText = {},
+}
+
+local function remember(bucket, obj)
+	table.insert(themeObjects[bucket], obj)
+	return obj
+end
+
+local function refreshCharacter()
+	character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+	humanoid = character:WaitForChild("Humanoid")
+	rootPart = character:WaitForChild("HumanoidRootPart")
+
+	humanoid.UseJumpPower = true
+	humanoid.WalkSpeed = state.speedValue
+	humanoid.JumpPower = state.jumpValue
+end
+
+local function setCharacterCollision(enabled)
+	if not character then
+		return
+	end
+
+	for _, descendant in ipairs(character:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			descendant.CanCollide = enabled
+		end
+	end
+end
+
+local function getPlayer(str)
+	str = str:lower()
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p.Name:lower():sub(1, #str) == str or p.DisplayName:lower():sub(1, #str) == str then
+			return p
+		end
+	end
+end
+
+local function updateESP()
+	espFolder:ClearAllChildren()
+	if not state.esp then return end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer and p.Character then
+			local highlight = Instance.new("Highlight")
+			highlight.Name = p.Name
+			highlight.Adornee = p.Character
+			highlight.FillColor = themes[state.currentTheme].accent
+			highlight.OutlineColor = Color3.new(1, 1, 1)
+			highlight.Parent = espFolder
+		end
+	end
+end
+
+local function setFullbright(enabled)
+	state.fullbright = enabled
+	if enabled then
+		Lighting.Ambient = Color3.new(1, 1, 1)
+		Lighting.Brightness = 2
+	else
+		Lighting.Ambient = Color3.fromRGB(127, 127, 127)
+		Lighting.Brightness = 1
+	end
+end
+
+local function stopFly()
+	state.flying = false
+
+	if flyConnection then
+		flyConnection:Disconnect()
+		flyConnection = nil
+	end
+
+	if bodyVelocity then
+		bodyVelocity:Destroy()
+		bodyVelocity = nil
+	end
+
+	if bodyGyro then
+		bodyGyro:Destroy()
+		bodyGyro = nil
+	end
+
+	if humanoid then
+		humanoid.PlatformStand = false
+	end
+end
+
+local function startFly()
+	refreshCharacter()
+	stopFly()
+
+	state.flying = true
+	humanoid.PlatformStand = true
+
+	bodyGyro = Instance.new("BodyGyro")
+	bodyGyro.P = 9e4
+	bodyGyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+	bodyGyro.CFrame = workspace.CurrentCamera.CFrame
+	bodyGyro.Parent = rootPart
+
+	bodyVelocity = Instance.new("BodyVelocity")
+	bodyVelocity.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+	bodyVelocity.Velocity = Vector3.zero
+	bodyVelocity.Parent = rootPart
+
+	flyConnection = RunService.RenderStepped:Connect(function()
+		if not state.flying or not character or not humanoid or not rootPart or not bodyVelocity or not bodyGyro then
+			return
+		end
+
+		local cam = workspace.CurrentCamera
+		if not cam then
+			return
+		end
+
+		bodyGyro.CFrame = cam.CFrame
+
+		local moveDirection = Vector3.zero
+		if moveKeys.W then
+			moveDirection += cam.CFrame.LookVector
+		end
+		if moveKeys.S then
+			moveDirection -= cam.CFrame.LookVector
+		end
+		if moveKeys.A then
+			moveDirection -= cam.CFrame.RightVector
+		end
+		if moveKeys.D then
+			moveDirection += cam.CFrame.RightVector
+		end
+		if moveKeys.E then
+			moveDirection += Vector3.new(0, 1, 0)
+		end
+		if moveKeys.Q then
+			moveDirection -= Vector3.new(0, 1, 0)
+		end
+
+		if moveDirection.Magnitude > 0 then
+			bodyVelocity.Velocity = moveDirection.Unit * state.flySpeed
+		else
+			bodyVelocity.Velocity = Vector3.zero
+		end
+	end)
+end
+
+refreshCharacter()
+
+LocalPlayer.CharacterAdded:Connect(function()
+	task.wait(0.2)
+	refreshCharacter()
+
+	if state.noclip then
+		setCharacterCollision(false)
+	end
+
+	if state.flying then
+		task.wait(0.2)
+		startFly()
+	end
+end)
+
+local screen = Instance.new("ScreenGui")
+screen.Name = GUI_NAME
+screen.ResetOnSpawn = false
+screen.IgnoreGuiInset = true
+screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screen.Parent = PlayerGui
+espFolder.Parent = screen
+
+local main = remember("mainFrames", Instance.new("Frame"))
+main.Name = "Main"
+main.Size = UDim2.new(0, 820, 0, 500)
+main.Position = UDim2.new(0.5, -410, 0.5, -250)
+main.ClipsDescendants = true
+main.BorderSizePixel = 0
+main.Parent = screen
+
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 10)
+mainCorner.Parent = main
+
+-- Toggle Button (Round GUI at the top)
+local toggleButton = remember("accentButtons", Instance.new("TextButton"))
+toggleButton.Name = "OpenLibrary"
+toggleButton.Size = UDim2.new(0, 50, 0, 50)
+toggleButton.Position = UDim2.new(0.5, -25, 0, 10)
+toggleButton.BorderSizePixel = 0
+toggleButton.Text = "S"
+toggleButton.Font = Enum.Font.GothamBold
+toggleButton.TextSize = 24
+toggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleButton.Visible = false
+toggleButton.Parent = screen
+
+local toggleCorner = Instance.new("UICorner")
+toggleCorner.CornerRadius = UDim.new(1, 0)
+toggleCorner.Parent = toggleButton
+
+local toggleStroke = remember("strokes", Instance.new("UIStroke"))
+toggleStroke.Thickness = 2
+toggleStroke.Parent = toggleButton
+
+local function updateVisibility(visible)
+	state.guiVisible = visible
+	main.Visible = visible
+	toggleButton.Visible = not visible
+	
+	if visible then
+		task.defer(function()
+			inputBox:CaptureFocus()
+		end)
+	end
+end
+
+toggleButton.MouseButton1Click:Connect(function()
+	-- Animation when clicked
+	local bounceInfo = TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+	local clickTween = TweenService:Create(toggleButton, bounceInfo, {Size = UDim2.new(0, 60, 0, 60)})
+	clickTween:Play()
+	clickTween.Completed:Wait()
+	updateVisibility(true)
+	toggleButton.Size = UDim2.new(0, 50, 0, 50)
+end)
+
+toggleButton.MouseEnter:Connect(function()
+	TweenService:Create(toggleButton, TweenInfo.new(0.2), {Size = UDim2.new(0, 55, 0, 55)}):Play()
+end)
+
+toggleButton.MouseLeave:Connect(function()
+	TweenService:Create(toggleButton, TweenInfo.new(0.2), {Size = UDim2.new(0, 50, 0, 50)}):Play()
+end)
+
+local mainStroke = remember("strokes", Instance.new("UIStroke"))
+mainStroke.Thickness = 1
+mainStroke.Parent = main
+
+local top = remember("panelFrames", Instance.new("Frame"))
+top.Name = "TopBar"
+top.Size = UDim2.new(1, 0, 0, 42)
+top.BorderSizePixel = 0
+top.Parent = main
+local topCorner = Instance.new("UICorner")
+topCorner.CornerRadius = UDim.new(0, 10)
+topCorner.Parent = top
+
+local topFix = remember("panelFrames", Instance.new("Frame"))
+topFix.Size = UDim2.new(1, 0, 0, 14)
+topFix.Position = UDim2.new(0, 0, 1, -14)
+topFix.BorderSizePixel = 0
+topFix.Parent = top
+
+local title = remember("primaryText", Instance.new("TextLabel"))
+title.BackgroundTransparency = 1
+title.Position = UDim2.new(0, 14, 0, 0)
+title.Size = UDim2.new(0, 190, 1, 0)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Font = Enum.Font.GothamBold
+title.TextSize = 15
+title.Text = "SAUI LIBRARY"
+title.Parent = top
+
+local subtitle = remember("secondaryText", Instance.new("TextLabel"))
+subtitle.BackgroundTransparency = 1
+subtitle.Position = UDim2.new(0, 150, 0, 0)
+subtitle.Size = UDim2.new(0, 240, 1, 0)
+subtitle.TextXAlignment = Enum.TextXAlignment.Left
+subtitle.Font = Enum.Font.Gotham
+subtitle.TextSize = 11
+subtitle.Text = "Movement + utility • RightShift toggle"
+subtitle.Parent = top
+
+local tabCommands = remember("accentButtons", Instance.new("TextButton"))
+tabCommands.Size = UDim2.new(0, 96, 0, 28)
+tabCommands.Position = UDim2.new(1, -300, 0, 7)
+tabCommands.BorderSizePixel = 0
+tabCommands.Text = "COMMANDS"
+tabCommands.Font = Enum.Font.GothamBold
+tabCommands.TextSize = 11
+tabCommands.TextColor3 = Color3.fromRGB(255, 255, 255)
+tabCommands.Parent = top
+
+local tabCommandsCorner = Instance.new("UICorner")
+tabCommandsCorner.CornerRadius = UDim.new(0, 6)
+tabCommandsCorner.Parent = tabCommands
+
+local tabSettings = remember("buttons", Instance.new("TextButton"))
+tabSettings.Size = UDim2.new(0, 96, 0, 28)
+tabSettings.Position = UDim2.new(1, -198, 0, 7)
+tabSettings.BorderSizePixel = 0
+tabSettings.Text = "SETTINGS"
+tabSettings.Font = Enum.Font.GothamBold
+tabSettings.TextSize = 11
+tabSettings.TextColor3 = Color3.fromRGB(255, 255, 255)
+tabSettings.Parent = top
+
+local tabSettingsCorner = Instance.new("UICorner")
+tabSettingsCorner.CornerRadius = UDim.new(0, 6)
+tabSettingsCorner.Parent = tabSettings
+
+local closeButton = remember("secondaryText", Instance.new("TextButton"))
+closeButton.Name = "Close"
+closeButton.BackgroundTransparency = 1
+closeButton.Position = UDim2.new(1, -42, 0, 0)
+closeButton.Size = UDim2.new(0, 42, 1, 0)
+closeButton.Font = Enum.Font.GothamBold
+closeButton.TextSize = 14
+closeButton.Text = "X"
+closeButton.Parent = top
+
+closeButton.MouseButton1Click:Connect(function()
+	updateVisibility(false)
+end)
+
+closeButton.MouseEnter:Connect(function() closeButton.TextColor3 = Color3.fromRGB(255, 100, 100) end)
+closeButton.MouseLeave:Connect(function() closeButton.TextColor3 = themes[state.currentTheme].subText end)
+
+local content = Instance.new("Frame")
+content.BackgroundTransparency = 1
+content.Position = UDim2.new(0, 12, 0, 54)
+content.Size = UDim2.new(1, -24, 1, -66)
+content.Parent = main
+
+local commandsPage = Instance.new("Frame")
+commandsPage.BackgroundTransparency = 1
+commandsPage.Size = UDim2.new(1, 0, 1, 0)
+commandsPage.Parent = content
+
+local settingsPage = Instance.new("Frame")
+settingsPage.BackgroundTransparency = 1
+settingsPage.Size = UDim2.new(1, 0, 1, 0)
+settingsPage.Visible = false
+settingsPage.Parent = content
+
+local left = Instance.new("Frame")
+left.BackgroundTransparency = 1
+left.Position = UDim2.new(0, 0, 0, 0)
+left.Size = UDim2.new(0.62, -8, 1, 0)
+left.Parent = commandsPage
+
+local right = Instance.new("Frame")
+right.BackgroundTransparency = 1
+right.Position = UDim2.new(0.62, 8, 0, 0)
+right.Size = UDim2.new(0.38, -8, 1, 0)
+right.Parent = commandsPage
+
+local inputLabel = remember("secondaryText", Instance.new("TextLabel"))
+inputLabel.BackgroundTransparency = 1
+inputLabel.Size = UDim2.new(1, 0, 0, 18)
+inputLabel.TextXAlignment = Enum.TextXAlignment.Left
+inputLabel.Font = Enum.Font.GothamBold
+inputLabel.TextSize = 12
+inputLabel.Text = "COMMAND INPUT"
+inputLabel.Parent = left
+
+local inputBox = remember("panelFrames", Instance.new("TextBox"))
+inputBox.Position = UDim2.new(0, 0, 0, 22)
+inputBox.Size = UDim2.new(1, 0, 0.60, 0)
+inputBox.BorderSizePixel = 0
+inputBox.ClearTextOnFocus = false
+inputBox.MultiLine = true
+inputBox.TextXAlignment = Enum.TextXAlignment.Left
+inputBox.TextYAlignment = Enum.TextYAlignment.Top
+inputBox.TextWrapped = false
+inputBox.Text = ""
+inputBox.PlaceholderText = "Type 'help' to see commands..."
+inputBox.Font = Enum.Font.Code
+inputBox.TextSize = 16
+inputBox.TextColor3 = Color3.fromRGB(238, 238, 238)
+inputBox.PlaceholderColor3 = Color3.fromRGB(105, 105, 115)
+inputBox.Parent = left
+
+local inputCorner = Instance.new("UICorner")
+inputCorner.CornerRadius = UDim.new(0, 8)
+inputCorner.Parent = inputBox
+
+local inputPadding = Instance.new("UIPadding")
+inputPadding.PaddingTop = UDim.new(0, 10)
+inputPadding.PaddingBottom = UDim.new(0, 10)
+inputPadding.PaddingLeft = UDim.new(0, 10)
+inputPadding.PaddingRight = UDim.new(0, 10)
+inputPadding.Parent = inputBox
+
+local quickLabel = remember("secondaryText", Instance.new("TextLabel"))
+quickLabel.BackgroundTransparency = 1
+quickLabel.Position = UDim2.new(0, 0, 0.60, 12)
+quickLabel.Size = UDim2.new(1, 0, 0, 18)
+quickLabel.TextXAlignment = Enum.TextXAlignment.Left
+quickLabel.Font = Enum.Font.GothamBold
+quickLabel.TextSize = 12
+quickLabel.Text = "QUICK ACTIONS"
+quickLabel.Parent = left
+
+local quickActions = remember("panelFrames", Instance.new("ScrollingFrame"))
+quickActions.Position = UDim2.new(0, 0, 0.60, 36)
+quickActions.Size = UDim2.new(1, 0, 0.40, -36)
+quickActions.BorderSizePixel = 0
+quickActions.CanvasSize = UDim2.new(0, 0, 0, 0)
+quickActions.ScrollBarThickness = 4
+quickActions.Parent = left
+
+local quickCorner = Instance.new("UICorner")
+quickCorner.CornerRadius = UDim.new(0, 8)
+quickCorner.Parent = quickActions
+
+local quickPadding = Instance.new("UIPadding")
+quickPadding.PaddingTop = UDim.new(0, 10)
+quickPadding.PaddingBottom = UDim.new(0, 10)
+quickPadding.PaddingLeft = UDim.new(0, 10)
+quickPadding.PaddingRight = UDim.new(0, 10)
+quickPadding.Parent = quickActions
+
+local quickGrid = Instance.new("UIGridLayout")
+quickGrid.CellSize = UDim2.new(0, 118, 0, 34)
+quickGrid.CellPadding = UDim2.new(0, 8, 0, 8)
+quickGrid.Parent = quickActions
+
+local outputLabel = remember("secondaryText", Instance.new("TextLabel"))
+outputLabel.BackgroundTransparency = 1
+outputLabel.Size = UDim2.new(1, 0, 0, 18)
+outputLabel.TextXAlignment = Enum.TextXAlignment.Left
+outputLabel.Font = Enum.Font.GothamBold
+outputLabel.TextSize = 12
+outputLabel.Text = "OUTPUT"
+outputLabel.Parent = right
+
+local outputFrame = remember("panelFrames", Instance.new("ScrollingFrame"))
+outputFrame.Position = UDim2.new(0, 0, 0, 22)
+outputFrame.Size = UDim2.new(1, 0, 1, -22)
+outputFrame.ClipsDescendants = true
+outputFrame.BorderSizePixel = 0
+outputFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+outputFrame.ScrollBarThickness = 4
+outputFrame.Parent = right
+
+local outputCorner = Instance.new("UICorner")
+outputCorner.CornerRadius = UDim.new(0, 8)
+outputCorner.Parent = outputFrame
+
+local outputPadding = Instance.new("UIPadding")
+outputPadding.PaddingTop = UDim.new(0, 8)
+outputPadding.PaddingBottom = UDim.new(0, 8)
+outputPadding.PaddingLeft = UDim.new(0, 8)
+outputPadding.PaddingRight = UDim.new(0, 8)
+outputPadding.Parent = outputFrame
+
+local outputList = Instance.new("UIListLayout")
+outputList.Padding = UDim.new(0, 6)
+outputList.SortOrder = Enum.SortOrder.LayoutOrder
+outputList.Parent = outputFrame
+
+local executeButton = remember("accentButtons", Instance.new("TextButton"))
+executeButton.Size = UDim2.new(0, 96, 0, 28)
+executeButton.Position = UDim2.new(1, -96, 0, 6)
+executeButton.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+executeButton.BorderSizePixel = 0
+executeButton.Text = "RUN"
+executeButton.Font = Enum.Font.GothamBold
+executeButton.TextSize = 11
+executeButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+executeButton.Parent = inputBox
+
+local executeCorner = Instance.new("UICorner")
+executeCorner.CornerRadius = UDim.new(0, 6)
+executeCorner.Parent = executeButton
+
+local settingsLeft = Instance.new("Frame")
+settingsLeft.BackgroundTransparency = 1
+settingsLeft.Size = UDim2.new(0.5, -8, 1, 0)
+settingsLeft.Parent = settingsPage
+
+local settingsRight = Instance.new("Frame")
+settingsRight.BackgroundTransparency = 1
+settingsRight.Position = UDim2.new(0.5, 8, 0, 0)
+settingsRight.Size = UDim2.new(0.5, -8, 1, 0)
+settingsRight.Parent = settingsPage
+
+local themeLabel = remember("secondaryText", Instance.new("TextLabel"))
+themeLabel.BackgroundTransparency = 1
+themeLabel.Size = UDim2.new(1, 0, 0, 18)
+themeLabel.TextXAlignment = Enum.TextXAlignment.Left
+themeLabel.Font = Enum.Font.GothamBold
+themeLabel.TextSize = 12
+themeLabel.Text = "THEME COLOURS"
+themeLabel.Parent = settingsLeft
+
+local themePanel = remember("panelFrames", Instance.new("Frame"))
+themePanel.Position = UDim2.new(0, 0, 0, 22)
+themePanel.Size = UDim2.new(1, 0, 0, 160)
+themePanel.BorderSizePixel = 0
+themePanel.Parent = settingsLeft
+themePanel.ClipsDescendants = true
+
+local themePanelCorner = Instance.new("UICorner")
+themePanelCorner.CornerRadius = UDim.new(0, 8)
+themePanelCorner.Parent = themePanel
+
+local themePanelPadding = Instance.new("UIPadding")
+themePanelPadding.PaddingTop = UDim.new(0, 10)
+themePanelPadding.PaddingBottom = UDim.new(0, 10)
+themePanelPadding.PaddingLeft = UDim.new(0, 10)
+themePanelPadding.PaddingRight = UDim.new(0, 10)
+themePanelPadding.Parent = themePanel
+
+local themeGrid = Instance.new("UIGridLayout")
+themeGrid.CellSize = UDim2.new(0, 130, 0, 36)
+themeGrid.CellPadding = UDim2.new(0, 8, 0, 8)
+themeGrid.Parent = themePanel
+
+local valuesLabel = remember("secondaryText", Instance.new("TextLabel"))
+valuesLabel.BackgroundTransparency = 1
+valuesLabel.Position = UDim2.new(0, 0, 0, 190)
+valuesLabel.Size = UDim2.new(1, 0, 0, 18)
+valuesLabel.TextXAlignment = Enum.TextXAlignment.Left
+valuesLabel.Font = Enum.Font.GothamBold
+valuesLabel.TextSize = 12
+valuesLabel.Text = "UTILITY TOGGLES"
+valuesLabel.Parent = settingsLeft
+
+local valuesPanel = remember("panelFrames", Instance.new("Frame"))
+valuesPanel.Position = UDim2.new(0, 0, 0, 212)
+valuesPanel.Size = UDim2.new(1, 0, 0, 110)
+valuesPanel.BorderSizePixel = 0
+valuesPanel.Parent = settingsLeft
+
+local valuesPanelCorner = Instance.new("UICorner")
+valuesPanelCorner.CornerRadius = UDim.new(0, 8)
+valuesPanelCorner.Parent = valuesPanel
+
+local valuesPadding = Instance.new("UIPadding")
+valuesPadding.PaddingTop = UDim.new(0, 10)
+valuesPadding.PaddingBottom = UDim.new(0, 10)
+valuesPadding.PaddingLeft = UDim.new(0, 10)
+valuesPadding.PaddingRight = UDim.new(0, 10)
+valuesPadding.Parent = valuesPanel
+
+local function makeSettingToggle(text, startState, callback)
+	local btn = remember("buttons", Instance.new("TextButton"))
+	btn.Size = UDim2.new(1, 0, 0, 28)
+	btn.Text = text .. ": " .. (startState and "ON" or "OFF")
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 11
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Parent = valuesPanel
+	
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = btn
+
+	local active = startState
+	btn.MouseButton1Click:Connect(function()
+		active = not active
+		btn.Text = text .. ": " .. (active and "ON" or "OFF")
+		callback(active)
+	end)
+end
+
+makeSettingToggle("ESP", state.esp, function(v) state.esp = v updateESP() end)
+makeSettingToggle("Fullbright", state.fullbright, function(v) setFullbright(v) end)
+makeSettingToggle("Anti-AFK", false, function(v) 
+	state.antiAFK = v 
+	if v then 
+		addOutput("Anti-AFK Enabled", Color3.new(1, 1, 0)) 
+	end 
+end)
+
+local statusLabel = remember("secondaryText", Instance.new("TextLabel"))
+statusLabel.Position = UDim2.new(0, 0, 0, 330)
+statusLabel.Size = UDim2.new(1, 0, 0, 50)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Library version: 2.1.0\nStatus: Stable"
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextSize = 10
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.Parent = settingsLeft
+
+local infoLabel = remember("secondaryText", Instance.new("TextLabel"))
+infoLabel.BackgroundTransparency = 1
+infoLabel.Size = UDim2.new(1, 0, 0, 18)
+infoLabel.TextXAlignment = Enum.TextXAlignment.Left
+infoLabel.Font = Enum.Font.GothamBold
+infoLabel.TextSize = 12
+infoLabel.Text = "LIBRARY INFO"
+infoLabel.Parent = settingsRight
+
+local infoPanel = remember("panelFrames", Instance.new("Frame"))
+infoPanel.Position = UDim2.new(0, 0, 0, 22)
+infoPanel.Size = UDim2.new(1, 0, 0, 260)
+infoPanel.BorderSizePixel = 0
+infoPanel.Parent = settingsRight
+
+local infoPanelCorner = Instance.new("UICorner")
+infoPanelCorner.CornerRadius = UDim.new(0, 8)
+infoPanelCorner.Parent = infoPanel
+
+local infoPadding = Instance.new("UIPadding")
+infoPadding.PaddingTop = UDim.new(0, 10)
+infoPadding.PaddingBottom = UDim.new(0, 10)
+infoPadding.PaddingLeft = UDim.new(0, 10)
+infoPadding.PaddingRight = UDim.new(0, 10)
+infoPadding.Parent = infoPanel
+
+local infoText = remember("primaryText", Instance.new("TextLabel"))
+infoText.BackgroundTransparency = 1
+infoText.Size = UDim2.new(1, 0, 1, 0)
+infoText.TextXAlignment = Enum.TextXAlignment.Left
+infoText.TextYAlignment = Enum.TextYAlignment.Top
+infoText.TextWrapped = true
+infoText.Font = Enum.Font.Code
+infoText.TextSize = 14
+infoText.Text = table.concat({
+	"Saui Library",
+	"",
+	"- Fling: Spin fast to launch others",
+	"- ESP: See players through walls",
+	"- Draggable: Move any part of the UI",
+	"- Persistence: Values stay after reset",
+	"- Support: Join our community Discord!",
+}, "\n")
+infoText.Parent = infoPanel
+
+local discordButton = remember("accentButtons", Instance.new("TextButton"))
+discordButton.Name = "DiscordButton"
+discordButton.Size = UDim2.new(1, 0, 0, 32)
+discordButton.Position = UDim2.new(0, 0, 0, 290)
+discordButton.Text = "COPY DISCORD LINK"
+discordButton.Font = Enum.Font.GothamBold
+discordButton.TextSize = 11
+discordButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+discordButton.Parent = settingsRight
+
+local discordCorner = Instance.new("UICorner")
+discordCorner.CornerRadius = UDim.new(0, 6)
+discordCorner.Parent = discordButton
+
+discordButton.MouseButton1Click:Connect(function()
+	local discordLink = "https://discord.gg/Ar6u5tA4s" -- Change this to your actual link
+	if setclipboard then
+		setclipboard(discordLink)
+		addOutput("Discord link copied to clipboard!", Color3.fromRGB(120, 255, 150))
+	else
+		addOutput("Discord Link: " .. discordLink, Color3.fromRGB(255, 210, 90))
+	end
+end)
+
+local function applyTheme(name)
+	state.currentTheme = name
+	local theme = themes[name]
+	if not theme then
+		return
+	end
+
+	for _, obj in ipairs(themeObjects.mainFrames) do
+		obj.BackgroundColor3 = theme.main
+	end
+	for _, obj in ipairs(themeObjects.panelFrames) do
+		obj.BackgroundColor3 = theme.panel
+	end
+	for _, obj in ipairs(themeObjects.strokes) do
+		obj.Color = theme.stroke
+	end
+	for _, obj in ipairs(themeObjects.buttons) do
+		obj.BackgroundColor3 = theme.button
+	end
+	for _, obj in ipairs(themeObjects.accentButtons) do
+		obj.BackgroundColor3 = theme.accentDark
+	end
+	for _, obj in ipairs(themeObjects.primaryText) do
+		obj.TextColor3 = theme.text
+	end
+	for _, obj in ipairs(themeObjects.secondaryText) do
+		obj.TextColor3 = theme.subText
+	end
+end
+
+local function addOutput(text, color)
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.new(1, -4, 0, 0)
+	label.AutomaticSize = Enum.AutomaticSize.Y
+	label.TextWrapped = true
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.TextYAlignment = Enum.TextYAlignment.Top
+	label.Font = Enum.Font.Code
+	label.TextSize = 14
+	label.TextColor3 = color or Color3.fromRGB(220, 220, 220)
+	label.Text = tostring(text)
+	label.Parent = outputFrame
+
+	task.defer(function()
+		outputFrame.CanvasSize = UDim2.new(0, 0, 0, outputList.AbsoluteContentSize.Y + 12)
+		outputFrame.CanvasPosition = Vector2.new(0, math.max(0, outputList.AbsoluteContentSize.Y))
+	end)
+end
+
+local function parseArguments(text)
+	local args = {}
+	for word in string.gmatch(text, "%S+") do
+		table.insert(args, word)
+	end
+	return args
+end
+
+local commands = {}
+
+commands.help = function()
+	addOutput("Commands:", Color3.fromRGB(120, 255, 150))
+	addOutput("help", Color3.fromRGB(220, 220, 220))
+	addOutput("fly / unfly", Color3.fromRGB(220, 220, 220))
+	addOutput("ws <number>", Color3.fromRGB(220, 220, 220))
+	addOutput("jp <number>", Color3.fromRGB(220, 220, 220))
+	addOutput("fs <number>", Color3.fromRGB(220, 220, 220))
+	addOutput("noclip / clip", Color3.fromRGB(220, 220, 220))
+	addOutput("infjump / noinfjump", Color3.fromRGB(220, 220, 220))
+	addOutput("sit / unsit", Color3.fromRGB(220, 220, 220))
+	addOutput("rejoinchar", Color3.fromRGB(220, 220, 220))
+	addOutput("resetcam", Color3.fromRGB(220, 220, 220))
+	addOutput("coords", Color3.fromRGB(220, 220, 220))
+	addOutput("time <0-24>", Color3.fromRGB(220, 220, 220))
+	addOutput("theme <orange|blue|purple|green>", Color3.fromRGB(220, 220, 220))
+	addOutput("hide / show", Color3.fromRGB(220, 220, 220))
+	addOutput("fling / unfling", Color3.fromRGB(255, 100, 100))
+	addOutput("goto <player>", Color3.fromRGB(220, 220, 220))
+	addOutput("view <player> / unview", Color3.fromRGB(220, 220, 220))
+end
+
+commands.fly = function()
+	startFly()
+	updateValueLabels()
+	addOutput("Fly enabled. Use WASD + Q/E.", Color3.fromRGB(120, 255, 150))
+end
+
+commands.unfly = function()
+	stopFly()
+	updateValueLabels()
+	addOutput("Fly disabled.", Color3.fromRGB(255, 170, 120))
+end
+
+commands.ws = function(args)
+	refreshCharacter()
+	local value = tonumber(args[2])
+	if not value then
+		addOutput("Usage: ws <number>", Color3.fromRGB(255, 110, 110))
+		return
+	end
+
+	state.speedValue = math.clamp(value, 0, 500)
+	humanoid.WalkSpeed = state.speedValue
+	addOutput("WalkSpeed set to " .. state.speedValue, Color3.fromRGB(120, 255, 150))
+end
+
+commands.jp = function(args)
+	refreshCharacter()
+	local value = tonumber(args[2])
+	if not value then
+		addOutput("Usage: jp <number>", Color3.fromRGB(255, 110, 110))
+		return
+	end
+
+	state.jumpValue = math.clamp(value, 0, 500)
+	humanoid.UseJumpPower = true
+	humanoid.JumpPower = state.jumpValue
+	addOutput("JumpPower set to " .. state.jumpValue, Color3.fromRGB(120, 255, 150))
+end
+
+commands.fs = function(args)
+	local value = tonumber(args[2])
+	if not value then
+		addOutput("Usage: fs <number>", Color3.fromRGB(255, 110, 110))
+		return
+	end
+
+	state.flySpeed = math.clamp(value, 0, 300)
+	addOutput("FlySpeed set to " .. state.flySpeed, Color3.fromRGB(120, 255, 150))
+end
+
+commands.noclip = function()
+	state.noclip = true
+	setCharacterCollision(false)
+	addOutput("Noclip enabled.", Color3.fromRGB(120, 255, 150))
+end
+
+commands.clip = function()
+	state.noclip = false
+	setCharacterCollision(true)
+	addOutput("Collision restored.", Color3.fromRGB(255, 170, 120))
+end
+
+commands.infjump = function()
+	state.infiniteJump = true
+	addOutput("Infinite Jump enabled.", Color3.fromRGB(120, 255, 150))
+end
+
+commands.noinfjump = function()
+	state.infiniteJump = false
+	addOutput("Infinite Jump disabled.", Color3.fromRGB(255, 170, 120))
+end
+
+commands.sit = function()
+	refreshCharacter()
+	humanoid.Sit = true
+	addOutput("You are now sitting.", Color3.fromRGB(120, 255, 150))
+end
+
+commands.unsit = function()
+	refreshCharacter()
+	humanoid.Sit = false
+	addOutput("You are no longer sitting.", Color3.fromRGB(120, 255, 150))
+end
+
+commands.rejoinchar = function()
+	LocalPlayer:LoadCharacter()
+	addOutput("Character reloaded.", Color3.fromRGB(120, 255, 150))
+end
+
+commands.resetcam = function()
+	local cam = workspace.CurrentCamera
+	refreshCharacter()
+	if cam and humanoid then
+		cam.CameraSubject = humanoid
+	end
+	addOutput("Camera reset.", Color3.fromRGB(120, 255, 150))
+end
+
+commands.coords = function()
+	refreshCharacter()
+	local pos = rootPart.Position
+	addOutput(string.format("Position: X %.1f | Y %.1f | Z %.1f", pos.X, pos.Y, pos.Z), Color3.fromRGB(120, 255, 150))
+end
+
+commands.time = function(args)
+	local value = tonumber(args[2])
+	if not value then
+		addOutput("Usage: time <0-24>", Color3.fromRGB(255, 110, 110))
+		return
+	end
+
+	Lighting.ClockTime = math.clamp(value, 0, 24)
+	addOutput("Lighting time set to " .. tostring(Lighting.ClockTime), Color3.fromRGB(120, 255, 150))
+end
+
+commands.theme = function(args)
+	local name = string.lower(args[2] or "")
+	local map = {
+		orange = "Orange",
+		blue = "Blue",
+		purple = "Purple",
+		green = "Green",
+	}
+	local picked = map[name]
+	if not picked then
+		addOutput("Usage: theme <orange|blue|purple|green>", Color3.fromRGB(255, 110, 110))
+		return
+	end
+
+	applyTheme(picked)
+	addOutput("Theme changed to " .. picked .. ".", Color3.fromRGB(120, 255, 150))
+end
+
+commands.fling = function()
+	if state.fling then return end
+	state.fling = true
+	addOutput("Stable Fling active. Movement bypass enabled.", Color3.fromRGB(120, 255, 150))
+	
+	task.spawn(function()
+		local oldPlatformStand = humanoid.PlatformStand
+		local oldNoclip = state.noclip
+		local currentPos = rootPart.Position
+		
+		humanoid.PlatformStand = true
+		state.noclip = true
+		humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+
+		while state.fling and rootPart and humanoid do
+			local dt = RunService.Heartbeat:Wait()
+			local moveDir = humanoid.MoveDirection * state.speedValue
+			
+			-- High velocity spin force for the physics engine
+			rootPart.AssemblyAngularVelocity = Vector3.new(0, 99999, 0)
+			rootPart.AssemblyLinearVelocity = Vector3.new(0, 99999, 0)
+
+			-- Manually update position to bypass physics recoil and prevent self-fling
+			currentPos = currentPos + (moveDir * dt)
+			rootPart.CFrame = CFrame.new(currentPos)
+		end
+
+		state.noclip = oldNoclip
+		if rootPart then rootPart.AssemblyAngularVelocity = Vector3.zero end
+		if humanoid then 
+			humanoid.PlatformStand = oldPlatformStand 
+			humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+		end
+	end)
+end
+
+commands.unfling = function()
+	state.fling = false
+	addOutput("Fling Disabled.", Color3.fromRGB(255, 170, 120))
+end
+
+commands.goto = function(args)
+	local target = getPlayer(args[2] or "")
+	if target and target.Character and target.Character:FindFirstChild("HumanoidRootPart") then
+		refreshCharacter()
+		rootPart.CFrame = target.Character.HumanoidRootPart.CFrame * CFrame.new(0, 0, 3)
+		addOutput("Teleported to " .. target.DisplayName, Color3.fromRGB(120, 255, 150))
+	else
+		addOutput("Player not found.", Color3.fromRGB(255, 110, 110))
+	end
+end
+
+commands.view = function(args)
+	local target = getPlayer(args[2] or "")
+	if target and target.Character and target.Character:FindFirstChild("Humanoid") then
+		workspace.CurrentCamera.CameraSubject = target.Character.Humanoid
+		addOutput("Now viewing " .. target.DisplayName, Color3.fromRGB(120, 255, 150))
+	else
+		addOutput("Player not found.", Color3.fromRGB(255, 110, 110))
+	end
+end
+
+commands.unview = function()
+	refreshCharacter()
+	workspace.CurrentCamera.CameraSubject = humanoid
+	addOutput("Camera reset to self.", Color3.fromRGB(120, 255, 150))
+end
+
+commands.esp = function()
+	state.esp = not state.esp
+	updateESP()
+	addOutput("ESP " .. (state.esp and "Enabled" or "Disabled"))
+end
+
+commands.hide = function()
+	updateVisibility(false)
+end
+
+commands.show = function()
+	updateVisibility(true)
+end
+
+local function executeCommand(text)
+	if text == "" or text:match("^%s*$") then
+		return
+	end
+
+	addOutput("> " .. text, Color3.fromRGB(255, 255, 255))
+
+	local args = parseArguments(text)
+	local commandName = string.lower(args[1] or "")
+	local handler = commands[commandName]
+
+	if not handler then
+		addOutput("Unknown command. Type 'help'.", Color3.fromRGB(255, 110, 110))
+		return
+	end
+
+	local ok, err = pcall(function()
+		handler(args)
+	end)
+
+	if not ok then
+		addOutput("Error: " .. tostring(err), Color3.fromRGB(255, 110, 110))
+	end
+end
+
+local function makeQuickButton(text, commandText, accent)
+	local buttonClass = accent and "accentButtons" or "buttons"
+	local button = remember(buttonClass, Instance.new("TextButton"))
+	button.BorderSizePixel = 0
+	button.Text = text
+	button.Font = Enum.Font.GothamBold
+	button.TextSize = 12
+	button.TextColor3 = Color3.fromRGB(240, 240, 240)
+	button.Parent = quickActions
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = button
+
+	button.MouseButton1Click:Connect(function()
+		executeCommand(commandText)
+	end)
+
+	task.defer(function()
+		quickActions.CanvasSize = UDim2.new(0, 0, 0, quickGrid.AbsoluteContentSize.Y + 20)
+	end)
+end
+
+local function makeThemeButton(name)
+	local button = remember("buttons", Instance.new("TextButton"))
+	button.BorderSizePixel = 0
+	button.Text = name
+	button.Font = Enum.Font.GothamBold
+	button.TextSize = 12
+	button.TextColor3 = Color3.fromRGB(240, 240, 240)
+	button.Parent = themePanel
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = button
+
+	button.MouseButton1Click:Connect(function()
+		applyTheme(name)
+		addOutput("Theme changed to " .. name .. ".", Color3.fromRGB(120, 255, 150))
+	end)
+end
+
+makeQuickButton("Fly", "fly", true)
+makeQuickButton("Unfly", "unfly", false)
+makeQuickButton("Noclip", "noclip", false)
+makeQuickButton("Clip", "clip", false)
+makeQuickButton("WS 50", "ws 50", false)
+makeQuickButton("JP 100", "jp 100", false)
+makeQuickButton("InfJump", "infjump", false)
+makeQuickButton("Coords", "coords", false)
+makeQuickButton("Sit", "sit", false)
+makeQuickButton("ResetCam", "resetcam", false)
+makeQuickButton("FS 100", "fs 100", false)
+makeQuickButton("Theme Blue", "theme blue", false)
+
+makeQuickButton("Fling", "fling", true)
+makeQuickButton("Unfling", "unfling", false)
+makeThemeButton("Orange")
+makeThemeButton("Blue")
+makeThemeButton("Purple")
+makeThemeButton("Green")
+
+local function switchTab(name)
+	commandsPage.Visible = name == "commands"
+	settingsPage.Visible = name == "settings"
+
+	if name == "commands" then
+		tabCommands.BackgroundColor3 = themes[state.currentTheme].accentDark
+		tabSettings.BackgroundColor3 = themes[state.currentTheme].button
+	else
+		tabCommands.BackgroundColor3 = themes[state.currentTheme].button
+		tabSettings.BackgroundColor3 = themes[state.currentTheme].accentDark
+	end
+end
+
+tabCommands.MouseButton1Click:Connect(function()
+	switchTab("commands")
+end)
+
+tabSettings.MouseButton1Click:Connect(function()
+	switchTab("settings")
+end)
+
+local function makeDraggable(frame, handle)
+	handle = handle or frame
+	local dragging, dragStart, startPos
+
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = frame.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	UIS.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+makeDraggable(main, top)
+makeDraggable(toggleButton)
+
+UIS.InputBegan:Connect(function(input, processed)
+	if processed then
+		return
+	end
+
+	if input.KeyCode == Enum.KeyCode.RightShift then
+		updateVisibility(not state.guiVisible)
+	elseif input.KeyCode == Enum.KeyCode.W then
+		moveKeys.W = true
+	elseif input.KeyCode == Enum.KeyCode.A then
+		moveKeys.A = true
+	elseif input.KeyCode == Enum.KeyCode.S then
+		moveKeys.S = true
+	elseif input.KeyCode == Enum.KeyCode.D then
+		moveKeys.D = true
+	elseif input.KeyCode == Enum.KeyCode.Q then
+		moveKeys.Q = true
+	elseif input.KeyCode == Enum.KeyCode.E then
+		moveKeys.E = true
+	elseif input.KeyCode == Enum.KeyCode.Space and state.infiniteJump then
+		refreshCharacter()
+		humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+	end
+end)
+
+UIS.InputEnded:Connect(function(input)
+	if input.KeyCode == Enum.KeyCode.W then
+		moveKeys.W = false
+	elseif input.KeyCode == Enum.KeyCode.A then
+		moveKeys.A = false
+	elseif input.KeyCode == Enum.KeyCode.S then
+		moveKeys.S = false
+	elseif input.KeyCode == Enum.KeyCode.D then
+		moveKeys.D = false
+	elseif input.KeyCode == Enum.KeyCode.Q then
+		moveKeys.Q = false
+	elseif input.KeyCode == Enum.KeyCode.E then
+		moveKeys.E = false
+	end
+end)
+
+RunService.Stepped:Connect(function()
+	if state.noclip and character then
+		setCharacterCollision(false)
+	end
+
+	if humanoid then
+		if humanoid.WalkSpeed ~= state.speedValue then
+			humanoid.WalkSpeed = state.speedValue
+		end
+		humanoid.UseJumpPower = true
+		if humanoid.JumpPower ~= state.jumpValue then
+			humanoid.JumpPower = state.jumpValue
+		end
+	end
+end)
+
+local function submit()
+	local text = inputBox.Text
+	executeCommand(text)
+	inputBox.Text = ""
+end
+
+executeButton.MouseButton1Click:Connect(submit)
+
+inputBox.FocusLost:Connect(function(enterPressed)
+	if enterPressed then
+		submit()
+	end
+end)
+
+spawn(function()
+	while task.wait(5) do
+		if state.antiAFK then
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new())
+		end
+	end
+end)
+
+Players.PlayerAdded:Connect(updateESP)
+Players.PlayerRemoving:Connect(updateESP)
+
+applyTheme(state.currentTheme)
+switchTab("commands")
+
+addOutput("Saui Library loaded.", Color3.fromRGB(120, 255, 150))
+addOutput("Draggable UI enabled.", Color3.fromRGB(255, 210, 90))
+addOutput("Press RightShift to hide/show.", Color3.fromRGB(255, 210, 90))
+addOutput("Open Settings for themes.", Color3.fromRGB(220, 220, 220))
+addOutput("Type 'help' for commands.", Color3.fromRGB(220, 220, 220))
